@@ -1,0 +1,36 @@
+[package]
+name = "vcs-rs"
+version = "0.2.0"
+description = "视频缩略图生成工具"
+edition = "2024"
+license = "MIT"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+tauri-plugin-fs = "2"
+tauri-plugin-shell = "2"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+image = "0.25"
+imageproc = "0.26"
+ab_glyph = "0.2"
+
+regex = "1"
+tempfile = "3"
+log = "0.4"
+
+[profile.release]
+opt-level = "z"
+lto = true
+strip = true
+codegen-units = 1
+panic = "abort"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
