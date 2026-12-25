@@ -7,6 +7,7 @@ use ab_glyph::PxScale;
 use image::{DynamicImage, Rgba, RgbaImage};
 use imageproc::drawing;
 use std::path::{Path, PathBuf};
+use unicode_segmentation::UnicodeSegmentation;
 
 /// 视频缩略图生成器
 pub struct VideoThumbnailer {
@@ -108,7 +109,7 @@ impl VideoThumbnailer {
             status: "正在合成图片...".to_string(),
         });
 
-        let output_files = self.finish(&temp_thumbnails, video_path, &output_dir)?;
+        let (output_files, warning) = self.finish(&temp_thumbnails, video_path, &output_dir)?;
 
         on_progress(ProgressPayload {
             current: total_steps,
@@ -119,6 +120,7 @@ impl VideoThumbnailer {
         Ok(GenerateResult {
             output_files,
             video_info,
+            warning,
         })
     }
 
@@ -128,7 +130,7 @@ impl VideoThumbnailer {
         temp_thumbnails: &[VideoThumbnailInfo],
         video_path: &str,
         output_dir: &Path,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<(Vec<String>, Option<String>), String> {
         if temp_thumbnails.is_empty() {
             return Err("没有成功提取到任何帧".to_string());
         }
@@ -178,22 +180,25 @@ impl VideoThumbnailer {
             }
         }
 
-        // 打开输出目录
-        if self.options.open_directory {
-            if let Some(first) = output_files.first() {
-                let dir = Path::new(first).parent().unwrap_or(output_dir);
-                let _ = std::process::Command::new("explorer").arg(dir).spawn();
+        let warning = if self.options.open_directory {
+            match output_files.first() {
+                Some(first) => {
+                    let dir = Path::new(first).parent().unwrap_or(output_dir);
+                    crate::system::open_directory(dir)
+                        .err()
+                        .map(|error| format!("图片已生成，但无法打开输出目录: {error}"))
+                }
+                None => Some("图片已生成，但无法确定输出目录".to_string()),
             }
-        }
+        } else {
+            None
+        };
 
-        Ok(output_files)
+        Ok((output_files, warning))
     }
 
     /// 合并所有截图为一张网格大图
-    fn combine_screenshots(
-        &self,
-        thumbnails: &[VideoThumbnailInfo],
-    ) -> Result<RgbaImage, String> {
+    fn combine_screenshots(&self, thumbnails: &[VideoThumbnailInfo]) -> Result<RgbaImage, String> {
         // 加载所有缩略图并按需缩放
         let mut images: Vec<DynamicImage> = Vec::new();
 
@@ -215,7 +220,8 @@ impl VideoThumbnailer {
 
             let img = if effective_thumb_width > 0 && img.width() != effective_thumb_width {
                 let new_width = effective_thumb_width;
-                let new_height = (new_width as f64 / img.width() as f64 * img.height() as f64) as u32;
+                let new_height =
+                    (new_width as f64 / img.width() as f64 * img.height() as f64) as u32;
                 img.resize_exact(new_width, new_height, image::imageops::FilterType::Lanczos3)
             } else {
                 img
@@ -244,7 +250,10 @@ impl VideoThumbnailer {
         // 字体大小按画布宽度缩放（基准：1920px 宽时 info=48px, timestamp=32px）
         let scale_factor = target_width as f64 / 1920.0;
         let info_size = (48.0 * scale_factor).round().max(16.0) as f32;
-        let info_font_scale = PxScale { x: info_size, y: info_size };
+        let info_font_scale = PxScale {
+            x: info_size,
+            y: info_size,
+        };
         let line_height = (info_size * 1.3).round() as u32;
 
         // 将信息文字按画布可用宽度自动换行
@@ -281,11 +290,8 @@ impl VideoThumbnailer {
             + ((row_count - 1) * self.options.spacing);
 
         // 创建画布，填充 WhiteSmoke (#F5F5F5) 背景
-        let mut canvas = RgbaImage::from_pixel(
-            canvas_width,
-            canvas_height,
-            Rgba([245, 245, 245, 255]),
-        );
+        let mut canvas =
+            RgbaImage::from_pixel(canvas_width, canvas_height, Rgba([245, 245, 245, 255]));
 
         // 绘制视频信息文字（逐行）
         if !info_lines.is_empty() {
@@ -307,7 +313,10 @@ impl VideoThumbnailer {
         let mut offset_y = (self.options.padding * 2 + info_string_height) as i64;
 
         let ts_size = (32.0 * scale_factor).round().max(12.0) as f32;
-        let timestamp_font_scale = PxScale { x: ts_size, y: ts_size };
+        let timestamp_font_scale = PxScale {
+            x: ts_size,
+            y: ts_size,
+        };
 
         for _row in 0..row_count {
             let mut offset_x = self.options.padding as i64;
@@ -339,16 +348,9 @@ impl VideoThumbnailer {
 
                 // 绘制边框
                 if self.options.draw_border {
-                    let border_rect = imageproc::rect::Rect::at(
-                        offset_x as i32,
-                        offset_y as i32,
-                    )
-                    .of_size(thumb_width, thumb_height);
-                    drawing::draw_hollow_rect_mut(
-                        &mut canvas,
-                        border_rect,
-                        Rgba([0, 0, 0, 255]),
-                    );
+                    let border_rect = imageproc::rect::Rect::at(offset_x as i32, offset_y as i32)
+                        .of_size(thumb_width, thumb_height);
+                    drawing::draw_hollow_rect_mut(&mut canvas, border_rect, Rgba([0, 0, 0, 255]));
                 }
 
                 // 绘制时间戳
@@ -393,7 +395,11 @@ impl VideoThumbnailer {
             let final_height = ((canvas.height() as f64 * scale).round() as u32 + 1) & !1;
             let dynamic = DynamicImage::ImageRgba8(canvas);
             Ok(dynamic
-                .resize_exact(final_width, final_height, image::imageops::FilterType::Lanczos3)
+                .resize_exact(
+                    final_width,
+                    final_height,
+                    image::imageops::FilterType::Lanczos3,
+                )
                 .to_rgba8())
         } else {
             // 画布宽度恰好匹配，只需确保高度为偶数
@@ -401,7 +407,11 @@ impl VideoThumbnailer {
             if h % 2 != 0 {
                 let dynamic = DynamicImage::ImageRgba8(canvas);
                 Ok(dynamic
-                    .resize_exact(final_width, (h + 1) & !1, image::imageops::FilterType::Lanczos3)
+                    .resize_exact(
+                        final_width,
+                        (h + 1) & !1,
+                        image::imageops::FilterType::Lanczos3,
+                    )
                     .to_rgba8())
             } else {
                 Ok(canvas)
@@ -452,8 +462,8 @@ impl VideoThumbnailer {
 
         for path in &candidates {
             if Path::new(path).exists() {
-                let font_data = std::fs::read(path)
-                    .map_err(|e| format!("读取系统字体失败: {}", e))?;
+                let font_data =
+                    std::fs::read(path).map_err(|e| format!("读取系统字体失败: {}", e))?;
                 let font_data = Box::leak(font_data.into_boxed_slice());
                 return FontRef::try_from_slice(font_data)
                     .map_err(|e| format!("系统字体格式无效: {}", e));
@@ -516,9 +526,7 @@ impl VideoThumbnailer {
                         .unwrap_or_else(|_| PathBuf::from("."))
                 }
             }
-            OutputLocation::CustomFolder => {
-                PathBuf::from(&self.options.custom_output_directory)
-            }
+            OutputLocation::CustomFolder => PathBuf::from(&self.options.custom_output_directory),
         };
 
         std::fs::create_dir_all(&dir)
@@ -535,37 +543,80 @@ impl VideoThumbnailer {
         scale: PxScale,
         font: &FontRef<'_>,
     ) -> Vec<String> {
-        use ab_glyph::{Font, ScaleFont};
-
-        // 估算单个字符的平均宽度
-        let avg_char_width = {
-            let glyph_id = font.glyph_id('M');
-            let scaled = font.as_scaled(scale);
-            scaled.h_advance(glyph_id)
-        };
-
-        if avg_char_width <= 0.0 {
+        if text.is_empty() {
             return vec![text.to_string()];
         }
 
-        // 估算每行可容纳的字符数
-        let chars_per_line = (max_width as f64 / avg_char_width as f64).floor() as usize;
-        if chars_per_line == 0 {
-            return vec![text.to_string()];
+        if self.options.video_info_wrap_char_count > 0 {
+            return wrap_graphemes(text, self.options.video_info_wrap_char_count as usize);
         }
 
-        let chars: Vec<char> = text.chars().collect();
-        if chars.len() <= chars_per_line {
+        let text_width = |value: &str| drawing::text_size(scale, font, value).0;
+        if text_width(text) <= max_width {
             return vec![text.to_string()];
         }
 
         let mut lines = Vec::new();
-        let mut start = 0;
-        while start < chars.len() {
-            let end = (start + chars_per_line).min(chars.len());
-            lines.push(chars[start..end].iter().collect());
-            start = end;
+        let mut line = String::new();
+        for character in text.chars() {
+            let mut candidate = line.clone();
+            candidate.push(character);
+            if !line.is_empty() && text_width(&candidate) > max_width {
+                lines.push(line);
+                line = character.to_string();
+            } else {
+                line = candidate;
+            }
         }
+        if !line.is_empty() {
+            lines.push(line);
+        }
+
         lines
+    }
+}
+
+fn wrap_graphemes(text: &str, limit: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    let mut count = 0;
+
+    for grapheme in text.graphemes(true) {
+        if count == limit {
+            lines.push(std::mem::take(&mut line));
+            count = 0;
+        }
+        line.push_str(grapheme);
+        count += 1;
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+
+    lines
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wrapping_uses_actual_glyph_width_instead_of_m_width() {
+        let thumbnailer = VideoThumbnailer::new(String::new(), VideoThumbnailOptions::default());
+        let font = VideoThumbnailer::load_system_default_font().unwrap();
+        let scale = PxScale::from(48.0);
+        let text = "i".repeat(80);
+        let measured_width = drawing::text_size(scale, &font, &text).0;
+
+        let lines = thumbnailer.wrap_text(&text, measured_width + 1, scale, &font);
+
+        assert_eq!(lines, [text]);
+    }
+
+    #[test]
+    fn explicit_wrapping_keeps_emoji_graphemes_together() {
+        let text = "甲👩‍👩‍👧‍👦乙👍🏽丙";
+
+        assert_eq!(wrap_graphemes(text, 2), ["甲👩‍👩‍👧‍👦", "乙👍🏽", "丙"]);
     }
 }

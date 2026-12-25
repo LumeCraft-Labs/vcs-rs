@@ -1,21 +1,30 @@
-# Rust
+# Build output
 /target/
-Cargo.lock
+/dist/
 
-# Node
-node_modules/
-ui/dist/
+# Rust tooling
+.cargo/.package-cache
+rustc-ice-*.txt
 
-# IDE
-.vscode/
-.idea/
+# IDEs and editors
+/.vscode/
+/.idea/
+*.code-workspace
 *.swp
 *.swo
+*~
 
-# OS
+# Logs and local configuration
+*.log
+.env
+.env.*
+!.env.example
+
+# OS files
 .DS_Store
 Thumbs.db
+Desktop.ini
 
-# Tauri
-/src-tauri/target/
-/src-tauri/gen/
+# Temporary files
+*.tmp
+*.bak
